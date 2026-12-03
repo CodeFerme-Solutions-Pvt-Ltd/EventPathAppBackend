@@ -29,10 +29,16 @@ export async function registerAmbassador(req, res) {
 
 export async function getAllAmbassadorsController(req, res) {
   try {
-    const ambassadors = await getAllAmbassadors();
+    const { ambassadors, pagination } = await getAllAmbassadors({
+      limit: req.query.limit,
+      cursor: req.query.cursor,
+      page: req.query.page,
+      search: req.query.search,
+    });
     return res.status(200).json({
       success: true,
       ambassadors,
+      pagination,
     });
   } catch (error) {
     console.error('Error in getAllAmbassadorsController:', error.message);

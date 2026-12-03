@@ -44,8 +44,8 @@ export async function sendOtp(mobileNumber) {
     }
   }
 
-  // Generate 6-digit secure OTP
-  const otp = Math.floor(100000 + Math.random() * 900000).toString();
+  // Generate cryptographically secure 6-digit OTP
+  const otp = crypto.randomInt(100000, 1000000).toString();
   const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
 
@@ -61,7 +61,11 @@ export async function sendOtp(mobileNumber) {
   `;
   await query(upsertSql, [formattedMobileNumber, otpHash, expiresAt]);
 
-  console.log(`[Auth] OTP generated for ${formattedMobileNumber}: ${otp} (Expires in 10 mins)`);
+  if (process.env.NODE_ENV === 'production') {
+    console.log('[Auth] OTP generated and dispatched (Expires in 10 mins).');
+  } else {
+    console.log(`[Auth] OTP generated for ${formattedMobileNumber}: ${otp} (Expires in 10 mins)`);
+  }
 
   // Dispatch OTP via WhatsApp
   await whatsappService({

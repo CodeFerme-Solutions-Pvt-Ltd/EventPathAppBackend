@@ -14,7 +14,7 @@ export function authenticateToken(req, res, next) {
   }
 
   try {
-    const verified = jwt.verify(token, config.jwtSecret);
+    const verified = jwt.verify(token, config.jwtSecret, { algorithms: ['HS256'] });
     req.user = verified;
     next();
   } catch (error) {

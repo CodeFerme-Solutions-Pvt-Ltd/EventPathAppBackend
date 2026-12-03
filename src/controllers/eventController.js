@@ -53,11 +53,12 @@ export async function getMyEventsController(req, res) {
     }
 
     const userId = user.userId || user.docId;
-    const events = await getMyEvents(userId);
+    const { events, pagination } = await getMyEvents(userId, extractPaginationQuery(req));
 
     return res.status(200).json({
       success: true,
       events,
+      pagination,
     });
   } catch (error) {
     console.error('Error in getMyEventsController:', error);
@@ -65,12 +66,21 @@ export async function getMyEventsController(req, res) {
   }
 }
 
+function extractPaginationQuery(req) {
+  return {
+    limit: req.query.limit,
+    cursor: req.query.cursor,
+    page: req.query.page,
+  };
+}
+
 export async function getApprovedEventsController(req, res) {
   try {
-    const events = await getAllEvents();
+    const { events, pagination } = await getAllEvents(extractPaginationQuery(req));
     return res.status(200).json({
       success: true,
       events,
+      pagination,
     });
   } catch (error) {
     console.error('Error in getApprovedEventsController:', error);
@@ -80,10 +90,11 @@ export async function getApprovedEventsController(req, res) {
 
 export async function getAllEventsController(req, res) {
   try {
-    const events = await getAllEvents();
+    const { events, pagination } = await getAllEvents(extractPaginationQuery(req));
     return res.status(200).json({
       success: true,
       events,
+      pagination,
     });
   } catch (error) {
     console.error('Error in getAllEventsController:', error);
@@ -91,22 +102,38 @@ export async function getAllEventsController(req, res) {
   }
 }
 
+function resolveAuthorizedUserId(req, res) {
+  const user = req.user;
+  const authUserId = user?.userId || user?.docId;
+  if (!user || !authUserId) {
+    res.status(401).json({ error: 'User session invalid. Please log in again.' });
+    return null;
+  }
+
+  const requestedUserId = typeof req.query.userId === 'string' ? req.query.userId.trim() : '';
+  if (requestedUserId && requestedUserId !== String(authUserId) && user.role !== 'admin') {
+    res.status(403).json({ error: 'Forbidden: You may only access your own personalized event feed.' });
+    return null;
+  }
+
+  return (user.role === 'admin' && requestedUserId) ? requestedUserId : authUserId;
+}
+
 export async function getPreferredEventsController(req, res) {
   try {
-    const user = req.user;
-    if (!user || (!user.userId && !user.docId)) {
-      return res.status(401).json({ error: 'User session invalid. Please log in again.' });
-    }
+    const userId = resolveAuthorizedUserId(req, res);
+    if (!userId) return;
 
-    const userId = req.query.userId || user.userId || user.docId;
     const isDistrictOnly = req.query.districtOnly === 'true' || req.query.lane === 'true';
-    const events = isDistrictOnly
-      ? await getEventLaneEvents(userId)
-      : await getEventPoolEvents(userId);
+    const paginationQuery = extractPaginationQuery(req);
+    const { events, pagination } = isDistrictOnly
+      ? await getEventLaneEvents(userId, paginationQuery)
+      : await getEventPoolEvents(userId, paginationQuery);
 
     return res.status(200).json({
       success: true,
       events,
+      pagination,
     });
   } catch (error) {
     console.error('Error in getPreferredEventsController:', error);
@@ -116,17 +143,15 @@ export async function getPreferredEventsController(req, res) {
 
 export async function getDistrictEventsController(req, res) {
   try {
-    const user = req.user;
-    if (!user || (!user.userId && !user.docId)) {
-      return res.status(401).json({ error: 'User session invalid. Please log in again.' });
-    }
+    const userId = resolveAuthorizedUserId(req, res);
+    if (!userId) return;
 
-    const userId = req.query.userId || user.userId || user.docId;
-    const events = await getEventLaneEvents(userId);
+    const { events, pagination } = await getEventLaneEvents(userId, extractPaginationQuery(req));
 
     return res.status(200).json({
       success: true,
       events,
+      pagination,
     });
   } catch (error) {
     console.error('Error in getDistrictEventsController:', error);
@@ -136,17 +161,15 @@ export async function getDistrictEventsController(req, res) {
 
 export async function getEventLaneController(req, res) {
   try {
-    const user = req.user;
-    if (!user || (!user.userId && !user.docId)) {
-      return res.status(401).json({ error: 'User session invalid. Please log in again.' });
-    }
+    const userId = resolveAuthorizedUserId(req, res);
+    if (!userId) return;
 
-    const userId = req.query.userId || user.userId || user.docId;
-    const events = await getEventLaneEvents(userId);
+    const { events, pagination } = await getEventLaneEvents(userId, extractPaginationQuery(req));
 
     return res.status(200).json({
       success: true,
       events,
+      pagination,
     });
   } catch (error) {
     console.error('Error in getEventLaneController:', error);
@@ -156,17 +179,15 @@ export async function getEventLaneController(req, res) {
 
 export async function getEventPoolController(req, res) {
   try {
-    const user = req.user;
-    if (!user || (!user.userId && !user.docId)) {
-      return res.status(401).json({ error: 'User session invalid. Please log in again.' });
-    }
+    const userId = resolveAuthorizedUserId(req, res);
+    if (!userId) return;
 
-    const userId = req.query.userId || user.userId || user.docId;
-    const events = await getEventPoolEvents(userId);
+    const { events, pagination } = await getEventPoolEvents(userId, extractPaginationQuery(req));
 
     return res.status(200).json({
       success: true,
       events,
+      pagination,
     });
   } catch (error) {
     console.error('Error in getEventPoolController:', error);
@@ -196,6 +217,15 @@ export async function getEventByIdController(req, res) {
   }
 }
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export async function shareEventRedirectController(req, res) {
   try {
     const { eventId } = req.params;
@@ -204,15 +234,26 @@ export async function shareEventRedirectController(req, res) {
     }
 
     const event = (await getEventById(eventId)) || { event_name: 'Event Invitation', description: 'Join us for this exciting event!' };
+    const safeName = escapeHtml(event.event_name || 'Event');
+    const safeTitle = escapeHtml(event.event_name || 'Event Invitation');
+    const safeDesc = escapeHtml(event.description || 'Check out this event on EventPath!');
+    const safePreviewDesc = escapeHtml(
+      event.description
+        ? (event.description.length > 150 ? event.description.substring(0, 147) + '...' : event.description)
+        : 'Check out this event details inside the EventPath App.'
+    );
+    const safeImage = escapeHtml(event.image_link || '');
+    const deepLinkUrl = `eventpath://event/${encodeURIComponent(eventId)}`;
+    const safeDeepLinkAttr = escapeHtml(deepLinkUrl);
 
     const htmlResponse = `
 <!DOCTYPE html>
 <html>
 <head>
-    <title>EventPath - ${event.event_name || 'Event'}</title>
-    <meta property="og:title" content="${event.event_name || 'Event Invitation'}" />
-    <meta property="og:description" content="${event.description || 'Check out this event on EventPath!'}" />
-    <meta property="og:image" content="${event.image_link || ''}" />
+    <title>EventPath - ${safeName}</title>
+    <meta property="og:title" content="${safeTitle}" />
+    <meta property="og:description" content="${safeDesc}" />
+    <meta property="og:image" content="${safeImage}" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <style>
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; text-align: center; padding: 50px 20px; background-color: #F5F5F7; color: #1A1A2E; }
@@ -227,13 +268,13 @@ export async function shareEventRedirectController(req, res) {
 <body>
     <div class="card">
         <div class="logo">EventPath</div>
-        <h2>${event.event_name || 'Untitled Event'}</h2>
-        <p>${event.description ? (event.description.length > 150 ? event.description.substring(0, 147) + '...' : event.description) : 'Check out this event details inside the EventPath App.'}</p>
+        <h2>${escapeHtml(event.event_name || 'Untitled Event')}</h2>
+        <p>${safePreviewDesc}</p>
         <p style="font-weight: 500; color: #1A1A2E;">Redirecting to the EventPath Mobile App...</p>
-        <a href="eventpath://event/${eventId}" class="btn">Open App Directly</a>
+        <a href="${safeDeepLinkAttr}" class="btn">Open App Directly</a>
     </div>
     <script>
-        window.location.href = "eventpath://event/${eventId}";
+        window.location.href = ${JSON.stringify(deepLinkUrl)};
     </script>
 </body>
 </html>

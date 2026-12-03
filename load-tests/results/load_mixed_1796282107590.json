@@ -1,0 +1,158 @@
+{
+  "mode": "local-in-process-mocked-db",
+  "baseUrl": "http://127.0.0.1:5000",
+  "scenario": "mixed",
+  "timestamp": "2026-12-03T07:15:07.591Z",
+  "results": [
+    {
+      "concurrency": 1,
+      "durationSec": 3,
+      "totalRequests": 170120,
+      "rps": 56703.04,
+      "success2xx": 12272,
+      "rateLimited429": 157848,
+      "errors4xx": 0,
+      "errors5xx": 0,
+      "timeouts": 0,
+      "networkErrors": 0,
+      "latencyMs": {
+        "avg": 0.02,
+        "p50": 0.01,
+        "p90": 0.03,
+        "p95": 0.04,
+        "p99": 0.08
+      },
+      "processEventLoopLagMs": {
+        "mean": null,
+        "p99": 0,
+        "max": 0
+      },
+      "processMemoryMb": {
+        "rss": 235.6,
+        "heapUsed": 119.31,
+        "heapTotal": 186.52,
+        "external": 3.12
+      }
+    },
+    {
+      "concurrency": 5,
+      "durationSec": 3,
+      "totalRequests": 84653,
+      "rps": 28217.32,
+      "success2xx": 6527,
+      "rateLimited429": 78126,
+      "errors4xx": 0,
+      "errors5xx": 0,
+      "timeouts": 0,
+      "networkErrors": 0,
+      "latencyMs": {
+        "avg": 0.18,
+        "p50": 0.12,
+        "p90": 0.22,
+        "p95": 0.29,
+        "p99": 1.08
+      },
+      "processEventLoopLagMs": {
+        "mean": null,
+        "p99": 0,
+        "max": 0
+      },
+      "processMemoryMb": {
+        "rss": 237.52,
+        "heapUsed": 74.58,
+        "heapTotal": 187.75,
+        "external": 3.18
+      }
+    },
+    {
+      "concurrency": 10,
+      "durationSec": 3,
+      "totalRequests": 75531,
+      "rps": 25176.53,
+      "success2xx": 6029,
+      "rateLimited429": 69502,
+      "errors4xx": 0,
+      "errors5xx": 0,
+      "timeouts": 0,
+      "networkErrors": 0,
+      "latencyMs": {
+        "avg": 0.4,
+        "p50": 0.31,
+        "p90": 0.5,
+        "p95": 0.73,
+        "p99": 2.78
+      },
+      "processEventLoopLagMs": {
+        "mean": null,
+        "p99": 0,
+        "max": 0
+      },
+      "processMemoryMb": {
+        "rss": 243.34,
+        "heapUsed": 43.74,
+        "heapTotal": 168.41,
+        "external": 3.18
+      }
+    },
+    {
+      "concurrency": 20,
+      "durationSec": 3,
+      "totalRequests": 64957,
+      "rps": 21651.61,
+      "success2xx": 5863,
+      "rateLimited429": 59094,
+      "errors4xx": 0,
+      "errors5xx": 0,
+      "timeouts": 0,
+      "networkErrors": 0,
+      "latencyMs": {
+        "avg": 0.92,
+        "p50": 0.69,
+        "p90": 1.21,
+        "p95": 2.41,
+        "p99": 7.83
+      },
+      "processEventLoopLagMs": {
+        "mean": null,
+        "p99": 0,
+        "max": 0
+      },
+      "processMemoryMb": {
+        "rss": 227.32,
+        "heapUsed": 89.86,
+        "heapTotal": 179.15,
+        "external": 3.24
+      }
+    },
+    {
+      "concurrency": 30,
+      "durationSec": 3,
+      "totalRequests": 57603,
+      "rps": 19200.53,
+      "success2xx": 5337,
+      "rateLimited429": 52266,
+      "errors4xx": 0,
+      "errors5xx": 0,
+      "timeouts": 0,
+      "networkErrors": 0,
+      "latencyMs": {
+        "avg": 1.56,
+        "p50": 1.11,
+        "p90": 3.05,
+        "p95": 4.04,
+        "p99": 12.53
+      },
+      "processEventLoopLagMs": {
+        "mean": null,
+        "p99": 0,
+        "max": 0
+      },
+      "processMemoryMb": {
+        "rss": 233.13,
+        "heapUsed": 63.89,
+        "heapTotal": 187.86,
+        "external": 3.31
+      }
+    }
+  ]
+}

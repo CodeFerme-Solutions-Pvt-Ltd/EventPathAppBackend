@@ -1,6 +1,11 @@
 import { query } from '../config/db.js';
 import { getUserProfile } from './profileService.js';
-import { BASE_EVENT_SELECT, formatEvents } from './eventQueryHelper.js';
+import {
+  BASE_EVENT_SELECT,
+  formatEvents,
+  parsePaginationParams,
+  buildPaginationResult,
+} from './eventQueryHelper.js';
 
 /**
  * Normalizes a string for robust matching: trims whitespace and lowercases.
@@ -235,9 +240,78 @@ export function matchEventForLane(event, userFilterCriteria) {
   return false;
 }
 
+function escapeLike(str) {
+  return String(str).replace(/[\\%_]/g, '\\$&');
+}
+
+/**
+ * Builds PostgreSQL WHERE conditions for Event Lane candidate selection:
+ * 1. Mandatory district/location filter.
+ * 2. Sports / Open-to-All / Category filter.
+ */
+function buildLaneSqlFilter(filterCriteria, params) {
+  const {
+    userDistricts,
+    userCategories,
+    userWantsSports,
+    hasTechOrNonTechSelection,
+  } = filterCriteria;
+
+  const distLikePatterns = userDistricts.map((d) => `%${escapeLike(d)}%`);
+  params.push(distLikePatterns);
+  const distLikesIdx = params.length;
+
+  const locationClause = `(
+    LOWER(coalesce(l.location_preferences::text, '')) LIKE ANY($${distLikesIdx}::text[])
+    OR LOWER(coalesce(l.address, '')) LIKE ANY($${distLikesIdx}::text[])
+    OR LOWER(coalesce(l.venue_name, '')) LIKE ANY($${distLikesIdx}::text[])
+  )`;
+
+  const branchClauses = [];
+
+  if (userWantsSports) {
+    branchClauses.push(`(
+      LOWER(coalesce(p.categories::text, '') || ' ' || coalesce(p.event_types::text, '') || ' ' || coalesce(p.raw_preferences::text, '')) LIKE '%sport%'
+      OR LOWER(coalesce(e.event_name, '') || ' ' || coalesce(e.description, '') || ' ' || coalesce(e.organized_by, '')) ~* '(football|cricket|volleyball|basketball|chess|badminton|tennis|table tennis|kabaddi|kabbadi|kho-kho|hockey|karate|swimming|archery)'
+    )`);
+  }
+
+  if (hasTechOrNonTechSelection || userCategories.length > 0) {
+    branchClauses.push(`(
+      LOWER(coalesce(p.categories::text, '') || ' ' || coalesce(p.raw_preferences::text, '')) ~ '(open to all|open for all|opentoall|"all")'
+      OR LOWER(coalesce(e.event_name, '') || ' ' || coalesce(e.description, '') || ' ' || coalesce(e.organized_by, '')) ~ '(open to all|open for all)'
+    )`);
+  }
+
+  if (userCategories.length > 0) {
+    params.push(userCategories);
+    const catsIdx = params.length;
+    const catLikePatterns = userCategories.map((c) => `%${escapeLike(c)}%`);
+    params.push(catLikePatterns);
+    const catLikesIdx = params.length;
+
+    branchClauses.push(`(
+      EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements_text(coalesce(p.categories, '[]'::jsonb)) AS ec
+        CROSS JOIN unnest($${catsIdx}::text[]) AS uc
+        WHERE LOWER(TRIM(ec)) LIKE '%' || uc || '%' OR uc LIKE '%' || LOWER(TRIM(ec)) || '%'
+      )
+      OR LOWER(coalesce(p.raw_preferences::text, '')) LIKE ANY($${catLikesIdx}::text[])
+      OR LOWER(coalesce(e.event_name, '') || ' ' || coalesce(e.description, '') || ' ' || coalesce(e.organized_by, '')) LIKE ANY($${catLikesIdx}::text[])
+    )`);
+  }
+
+  if (branchClauses.length === 0) {
+    return 'FALSE';
+  }
+
+  return `(${locationClause} AND (${branchClauses.join(' OR ')}))`;
+}
+
 /**
  * Service function for Event Lane:
- * Fetches approved events matching user preferences:
+ * Fetches approved events matching user preferences with DB-level filtering and pagination:
  * - Location: User's preferred district.
  * - Categories: User's selected categories.
  * - Technical & Non-Technical: In selected categories, picks matching tech and non-tech events
@@ -245,14 +319,17 @@ export function matchEventForLane(event, userFilterCriteria) {
  * - Sports: According to user's selected sports options.
  * 
  * @param {string} userId - User's ID
- * @returns {Promise<Array<Object>>} Formatted events for Event Lane
+ * @param {Object} [paginationOptions] - { limit, cursor, page }
+ * @returns {Promise<{ events: Array<Object>, pagination: Object }>} Paginated Event Lane response
  */
-export async function getEventLaneEvents(userId) {
+export async function getEventLaneEvents(userId, paginationOptions = {}) {
   if (!userId) {
     const error = new Error('User ID is required for Event Lane.');
     error.status = 400;
     throw error;
   }
+
+  const { limit, cursor, page, offset } = parsePaginationParams(paginationOptions);
 
   // 1. Fetch user profile and preferences
   const user = await getUserProfile(userId);
@@ -268,7 +345,16 @@ export async function getEventLaneEvents(userId) {
 
   // If user has not set any district preference, Event Lane cannot localize
   if (userDistricts.length === 0) {
-    return [];
+    return {
+      events: [],
+      pagination: {
+        limit,
+        count: 0,
+        hasMore: false,
+        nextCursor: null,
+        ...(page ? { page } : {}),
+      },
+    };
   }
 
   // Extract user's event preferences
@@ -293,6 +379,19 @@ export async function getEventLaneEvents(userId) {
 
   const hasTechOrNonTechSelection = userTechEvents.length > 0 || userNonTechEvents.length > 0;
 
+  if (!userWantsSports && userCategories.length === 0 && !hasTechOrNonTechSelection) {
+    return {
+      events: [],
+      pagination: {
+        limit,
+        count: 0,
+        hasMore: false,
+        nextCursor: null,
+        ...(page ? { page } : {}),
+      },
+    };
+  }
+
   const filterCriteria = {
     userDistricts,
     userCategories,
@@ -303,16 +402,67 @@ export async function getEventLaneEvents(userId) {
     hasTechOrNonTechSelection,
   };
 
-  // 2. Fetch all approved events from PostgreSQL
-  const res = await query(
-    `${BASE_EVENT_SELECT} WHERE e.status IN ('approved', 'accepted') ORDER BY e.created_at DESC;`
-  );
+  // 2. Fetch paginated, SQL-filtered events from PostgreSQL
+  const matchedRows = [];
+  let currentCursor = cursor;
+  let sqlOffset = !cursor && offset > 0 ? offset : 0;
+  let exhaustedDb = false;
+  const maxBatches = 3;
 
-  // 3. Filter events matching Event Lane criteria
-  const matchedEvents = res.rows.filter((event) => matchEventForLane(event, filterCriteria));
+  for (let batch = 0; batch < maxBatches && matchedRows.length < limit + 1 && !exhaustedDb; batch++) {
+    const params = [];
+    const whereClauses = [`e.status IN ('approved', 'accepted')`];
+    whereClauses.push(buildLaneSqlFilter(filterCriteria, params));
 
-  // 4. Hydrate presigned S3 URLs and return canonical event objects
-  return await formatEvents(matchedEvents);
+    if (currentCursor) {
+      params.push(currentCursor.createdAt, currentCursor.id);
+      whereClauses.push(`(e.created_at, e.id) < ($${params.length - 1}::timestamptz, $${params.length}::varchar)`);
+    }
+
+    const batchSize = limit + 1;
+    params.push(batchSize);
+    const limitParam = `$${params.length}`;
+
+    let offsetClause = '';
+    if (!currentCursor && sqlOffset > 0) {
+      params.push(sqlOffset);
+      offsetClause = ` OFFSET $${params.length}`;
+    }
+
+    const sql = `
+      ${BASE_EVENT_SELECT}
+      WHERE ${whereClauses.join(' AND ')}
+      ORDER BY e.created_at DESC, e.id DESC
+      LIMIT ${limitParam}${offsetClause};
+    `;
+
+    const res = await query(sql, params);
+    const rows = res.rows || [];
+
+    for (const row of rows) {
+      if (matchEventForLane(row, filterCriteria)) {
+        matchedRows.push(row);
+        if (matchedRows.length >= limit + 1) break;
+      }
+    }
+
+    if (rows.length < batchSize) {
+      exhaustedDb = true;
+    } else {
+      const lastRow = rows[rows.length - 1];
+      currentCursor = {
+        createdAt: lastRow.created_at instanceof Date ? lastRow.created_at.toISOString() : String(lastRow.created_at),
+        id: String(lastRow.event_id || lastRow.id),
+      };
+      sqlOffset = 0;
+    }
+  }
+
+  const { pageRows, pagination } = buildPaginationResult(matchedRows, limit, page);
+
+  // 3. Hydrate presigned S3 URLs and return canonical event objects
+  const events = await formatEvents(pageRows);
+  return { events, pagination };
 }
 
 export default {

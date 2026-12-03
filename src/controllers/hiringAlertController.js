@@ -2,10 +2,16 @@ import { getAllHiringAlerts, createHiringAlert } from '../services/hiringAlertSe
 
 export async function getHiringAlertsController(req, res) {
   try {
-    const alerts = await getAllHiringAlerts();
+    const { alerts, pagination } = await getAllHiringAlerts({
+      limit: req.query.limit,
+      cursor: req.query.cursor,
+      page: req.query.page,
+      search: req.query.search,
+    });
     return res.status(200).json({
       success: true,
       alerts,
+      pagination,
     });
   } catch (error) {
     console.error('Error in getHiringAlertsController:', error);

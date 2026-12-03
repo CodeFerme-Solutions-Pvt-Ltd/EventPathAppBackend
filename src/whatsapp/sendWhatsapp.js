@@ -15,10 +15,9 @@ import { config } from "../config/envConfig.js";
 export async function sendWhatsapp({ to, type, text, template, media }) {
   const phoneNumberId = config.whatsappMetaPhoneNumberId;
   const accessToken = config.whatsappMetaAccessToken;
+  const timeoutMs = parseInt(process.env.WHATSAPP_TIMEOUT_MS || '10000', 10);
 
-  console.log(`[WhatsApp] sendWhatsapp called: to=${to}, type=${type}`);
-  console.log(`[WhatsApp] Phone Number ID: ${phoneNumberId ? phoneNumberId.substring(0, 8) + "..." : "NOT SET"}`);
-  console.log(`[WhatsApp] Access Token: ${accessToken ? "SET (" + accessToken.substring(0, 10) + "...)" : "NOT SET"}`);
+  console.log(`[WhatsApp] Dispatching message: type=${type}`);
 
   // Formatting phone number: strip non-digits (Meta requires digits only, e.g. "919876543210")
   const formattedTo = (to || "").replace(/\D/g, "");
@@ -35,13 +34,10 @@ export async function sendWhatsapp({ to, type, text, template, media }) {
       console.log(`Text Body: "${text.body}"`);
     }
     if (template) {
-      console.log("Template details:", JSON.stringify(template, null, 2));
+      console.log(`Template Name: ${template.name}`);
     }
     if (media) {
       console.log(`Media Type: ${media.type}`);
-      console.log(`Media Link: ${media.link}`);
-      if (media.caption) console.log(`Media Caption: "${media.caption}"`);
-      if (media.filename) console.log(`Media Filename: "${media.filename}"`);
     }
     console.log("==================================================\n");
 
@@ -92,8 +88,10 @@ export async function sendWhatsapp({ to, type, text, template, media }) {
     };
   }
 
-  console.log(`🌐 Sending message via Meta Cloud API to ${formattedTo}...`);
-  console.log("[WhatsApp] Payload:", JSON.stringify(payload, null, 2));
+  console.log(`🌐 Sending WhatsApp message via Meta Cloud API (type=${payload.type})...`);
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const response = await fetch(apiUrl, {
@@ -103,28 +101,42 @@ export async function sendWhatsapp({ to, type, text, template, media }) {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(payload),
+      signal: controller.signal,
     });
 
-    const responseData = await response.json();
-
-    if (!response.ok) {
-      console.error("❌ Meta Cloud API Error Response:", responseData);
-      throw new Error(
-        responseData.error?.message || `Meta API responded with HTTP status ${response.status}`
-      );
+    let responseData = null;
+    try {
+      responseData = await response.json();
+    } catch (_) {
+      responseData = null;
     }
 
-    console.log("✅ Meta Cloud API message sent successfully:", responseData.messages?.[0]?.id);
+    if (!response.ok) {
+      const apiMsg = responseData?.error?.message || `Meta API responded with HTTP status ${response.status}`;
+      console.error("❌ Meta Cloud API Error:", apiMsg);
+      throw new Error(apiMsg);
+    }
+
+    const messageId = responseData?.messages?.[0]?.id || null;
+    console.log("✅ Meta Cloud API message sent successfully:", messageId || "ok");
 
     return {
       success: true,
       mode: "production",
-      messageId: responseData.messages?.[0]?.id,
+      messageId,
       responseData,
     };
   } catch (error) {
+    if (error.name === "AbortError") {
+      const timeoutErr = new Error(`WhatsApp API request timed out after ${timeoutMs}ms.`);
+      timeoutErr.status = 504;
+      console.error("❌ Meta Cloud API Timeout:", timeoutErr.message);
+      throw timeoutErr;
+    }
     console.error("❌ Failed to send message via Facebook Cloud API:", error.message);
     throw error;
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 

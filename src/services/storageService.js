@@ -2,6 +2,66 @@ import { PutObjectCommand, DeleteObjectCommand, GetObjectCommand } from '@aws-sd
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { storageClient, BUCKET_NAME, BUCKET_ENDPOINT } from '../config/storageConfig.js';
 
+// Bounded in-memory LRU cache for presigned view URLs (max 1,000 entries, 6-hour TTL)
+const PRESIGNED_URL_CACHE_MAX_ENTRIES = 1000;
+const PRESIGNED_URL_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const PRESIGNED_URL_EXPIRY_BUFFER_MS = 60 * 1000; // 60s safety margin before actual S3 expiry
+const presignedUrlCache = new Map();
+
+/**
+ * Returns current cache statistics for monitoring/testing.
+ */
+export function getPresignedUrlCacheStats() {
+  return {
+    size: presignedUrlCache.size,
+    maxEntries: PRESIGNED_URL_CACHE_MAX_ENTRIES,
+    ttlMs: PRESIGNED_URL_CACHE_TTL_MS,
+  };
+}
+
+/**
+ * Clears the in-memory presigned URL cache.
+ */
+export function clearPresignedUrlCache() {
+  presignedUrlCache.clear();
+}
+
+function getCachedPresignedUrl(cacheKey) {
+  const entry = presignedUrlCache.get(cacheKey);
+  if (!entry) return null;
+
+  if (Date.now() >= entry.expiresAt) {
+    presignedUrlCache.delete(cacheKey);
+    return null;
+  }
+
+  // Refresh LRU recency by moving key to the end of Map insertion order
+  presignedUrlCache.delete(cacheKey);
+  presignedUrlCache.set(cacheKey, entry);
+  return entry.url;
+}
+
+function setCachedPresignedUrl(cacheKey, url, expiresInSeconds) {
+  const maxAllowedTtlMs = Math.max(0, expiresInSeconds * 1000 - PRESIGNED_URL_EXPIRY_BUFFER_MS);
+  const effectiveTtlMs = Math.min(PRESIGNED_URL_CACHE_TTL_MS, maxAllowedTtlMs);
+  if (effectiveTtlMs <= 0) return;
+
+  if (presignedUrlCache.has(cacheKey)) {
+    presignedUrlCache.delete(cacheKey);
+  } else if (presignedUrlCache.size >= PRESIGNED_URL_CACHE_MAX_ENTRIES) {
+    // Evict least-recently-used entry (oldest key in Map)
+    const oldestKey = presignedUrlCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      presignedUrlCache.delete(oldestKey);
+    }
+  }
+
+  presignedUrlCache.set(cacheKey, {
+    url,
+    expiresAt: Date.now() + effectiveTtlMs,
+  });
+}
+
 /**
  * Builds the public URL for an uploaded object in the Lightsail Bucket.
  * 
@@ -19,6 +79,7 @@ export function getPublicUrl(key) {
 /**
  * Generates an authenticated presigned URL for viewing an S3 object.
  * Valid for up to 7 days (604800 seconds).
+ * Uses a bounded 1,000-entry LRU cache (6-hour TTL) to avoid redundant signing.
  * Works regardless of S3 bucket public access block settings.
  * 
  * @param {string} keyOrUrl - Either the raw S3 key or full HTTPS URL
@@ -42,12 +103,20 @@ export async function getPresignedViewUrl(keyOrUrl, expiresIn = 604800) {
     }
   }
 
+  const cacheKey = `${BUCKET_NAME}:${key}:${expiresIn}`;
+  const cachedUrl = getCachedPresignedUrl(cacheKey);
+  if (cachedUrl) {
+    return cachedUrl;
+  }
+
   try {
     const command = new GetObjectCommand({
       Bucket: BUCKET_NAME,
       Key: key,
     });
-    return await getSignedUrl(storageClient, command, { expiresIn });
+    const signedUrl = await getSignedUrl(storageClient, command, { expiresIn });
+    setCachedPresignedUrl(cacheKey, signedUrl, expiresIn);
+    return signedUrl;
   } catch (err) {
     console.warn(`Could not generate presigned URL for key "${key}":`, err.message);
     return keyOrUrl;
@@ -271,4 +340,6 @@ export default {
   deleteFromBucket,
   getPublicUrl,
   getPresignedViewUrl,
+  getPresignedUrlCacheStats,
+  clearPresignedUrlCache,
 };

@@ -2,6 +2,8 @@ import crypto from 'crypto';
 import { query, pool } from '../config/db.js';
 import { formatPhoneNumber } from './otpService.js';
 import { uploadAmbassadorAvatar, getPresignedViewUrl } from './storageService.js';
+import { parsePaginationParams, buildPaginationResult } from './eventQueryHelper.js';
+import { hashPassword } from './passwordService.js';
 
 /**
  * Registers an ambassador in PostgreSQL and uploads their profile photo directly to the
@@ -71,8 +73,8 @@ export async function registerAmbassadorInDb(ambassadorData, pictureFile) {
     try { locationPreferences = JSON.parse(locationPreferences); } catch (_) { locationPreferences = {}; }
   }
 
-  // 6. Hash password
-  const passwordHash = crypto.createHash('sha256').update(password).digest('hex');
+  // 6. Hash password using salted scrypt
+  const passwordHash = await hashPassword(password);
 
   const client = await pool.connect();
   try {
@@ -128,9 +130,43 @@ export async function registerAmbassadorInDb(ambassadorData, pictureFile) {
 }
 
 /**
- * Fetches all active/approved ambassador profiles from PostgreSQL.
+ * Fetches active/approved ambassador profiles from PostgreSQL with cursor pagination
+ * and optional SQL-level search filtering.
+ *
+ * @param {Object} [options] - { limit, cursor, page, search }
+ * @returns {Promise<{ ambassadors: Array<Object>, pagination: Object }>}
  */
-export async function getAllAmbassadors() {
+export async function getAllAmbassadors(options = {}) {
+  const { limit, cursor, page, offset } = parsePaginationParams(options);
+  const search = typeof options.search === 'string' ? options.search.trim() : '';
+
+  const params = [];
+  const whereClauses = [`amb.status = 'approved'`, `amb.is_approved = true`];
+
+  if (search) {
+    params.push(`%${search.replace(/[\\%_]/g, '\\$&')}%`);
+    const searchIdx = params.length;
+    whereClauses.push(
+      `(amb.organization_name ILIKE $${searchIdx} OR u.username ILIKE $${searchIdx})`
+    );
+  }
+
+  if (cursor) {
+    params.push(cursor.createdAt, cursor.id);
+    whereClauses.push(
+      `(amb.created_at, amb.user_id) < ($${params.length - 1}::timestamptz, $${params.length}::varchar)`
+    );
+  }
+
+  params.push(limit + 1);
+  const limitParam = `$${params.length}`;
+
+  let offsetClause = '';
+  if (!cursor && offset > 0) {
+    params.push(offset);
+    offsetClause = ` OFFSET $${params.length}`;
+  }
+
   const sql = `
     SELECT 
       u.id AS "userId",
@@ -145,15 +181,26 @@ export async function getAllAmbassadors() {
       amb.created_at AS "createdAt"
     FROM ambassador_profiles amb
     JOIN users u ON amb.user_id = u.id
-    WHERE amb.status = 'approved' AND amb.is_approved = true
-    ORDER BY amb.created_at DESC;
+    WHERE ${whereClauses.join(' AND ')}
+    ORDER BY amb.created_at DESC, amb.user_id DESC
+    LIMIT ${limitParam}${offsetClause};
   `;
-  const res = await query(sql);
+
+  const res = await query(sql, params);
+  const { pageRows, pagination } = buildPaginationResult(res.rows, limit, page);
+
+  const requestUrlCache = new Map();
   const ambassadors = await Promise.all(
-    res.rows.map(async (row) => {
+    pageRows.map(async (row) => {
       let pictureUrl = row.pictureUrl;
       if (pictureUrl) {
-        pictureUrl = await getPresignedViewUrl(pictureUrl);
+        if (requestUrlCache.has(pictureUrl)) {
+          pictureUrl = await requestUrlCache.get(pictureUrl);
+        } else {
+          const promise = getPresignedViewUrl(pictureUrl);
+          requestUrlCache.set(pictureUrl, promise);
+          pictureUrl = await promise;
+        }
       }
       return {
         ...row,
@@ -161,7 +208,8 @@ export async function getAllAmbassadors() {
       };
     })
   );
-  return ambassadors;
+
+  return { ambassadors, pagination };
 }
 
 /**

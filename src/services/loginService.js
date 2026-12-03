@@ -1,9 +1,9 @@
-import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { query } from '../config/db.js';
 import { config } from '../config/envConfig.js';
 import { formatPhoneNumber } from './otpService.js';
 import { getPresignedViewUrl } from './storageService.js';
+import { hashPassword, verifyPassword } from './passwordService.js';
 
 /**
  * Authenticates user or ambassador by email or mobile number.
@@ -35,12 +35,21 @@ export async function authenticateUser(identifier, password, deviceToken) {
 
   const user = userRes.rows[0];
 
-  // Verify SHA-256 hashed password
-  const inputHash = crypto.createHash('sha256').update(password).digest('hex');
-  if (user.password_hash !== inputHash) {
+  // Verify salted scrypt or legacy SHA-256 password hash
+  const { valid, needsRehash } = await verifyPassword(password, user.password_hash);
+  if (!valid) {
     const error = new Error('Invalid password.');
     error.status = 401;
     throw error;
+  }
+
+  // Transparently upgrade legacy SHA-256 hash to salted scrypt on successful login
+  if (needsRehash) {
+    const upgradedHash = await hashPassword(password);
+    await query(
+      `UPDATE users SET password_hash = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2;`,
+      [upgradedHash, user.id]
+    );
   }
 
   // Update device token if provided
@@ -78,7 +87,7 @@ export async function authenticateUser(identifier, password, deviceToken) {
         role: 'ambassador',
       },
       config.jwtSecret,
-      { expiresIn: '30d' }
+      { expiresIn: '30d', algorithm: 'HS256' }
     );
 
     return {
@@ -110,7 +119,7 @@ export async function authenticateUser(identifier, password, deviceToken) {
       role: user.role || 'user',
     },
     config.jwtSecret,
-    { expiresIn: '30d' }
+    { expiresIn: '30d', algorithm: 'HS256' }
   );
 
   return {

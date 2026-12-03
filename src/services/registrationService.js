@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { query, pool } from '../config/db.js';
+import { hashPassword } from './passwordService.js';
 
 /**
  * Registers a standard user in PostgreSQL.
@@ -19,6 +20,17 @@ export async function registerUserInDb(userData) {
 
   const role = 'user';
 
+  if (
+    typeof username !== 'string' || !username.trim() ||
+    typeof email !== 'string' || !email.trim() ||
+    typeof mobileNumber !== 'string' || !mobileNumber.trim() ||
+    typeof password !== 'string' || password.length < 6
+  ) {
+    const err = new Error('Valid username, email, mobile number, and password (min 6 characters) are required.');
+    err.status = 400;
+    throw err;
+  }
+
   // 1. Uniqueness validation
   const existingCheck = await query(
     `SELECT username, email, mobile_number FROM users WHERE username = $1 OR email = $2 OR mobile_number = $3;`,
@@ -32,8 +44,8 @@ export async function registerUserInDb(userData) {
     if (existing.email === email) throw new Error('A user with this email address is already registered.');
   }
 
-  // 2. Hash password (SHA-256 for backward compatibility with existing credentials)
-  const passwordHash = crypto.createHash('sha256').update(password).digest('hex');
+  // 2. Hash password using salted scrypt
+  const passwordHash = await hashPassword(password);
   const userId = crypto.randomUUID();
 
   const client = await pool.connect();

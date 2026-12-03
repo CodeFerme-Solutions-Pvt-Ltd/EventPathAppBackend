@@ -48,19 +48,9 @@ export const BASE_EVENT_SELECT = `
     coalesce(p.skills, '[]'::jsonb) AS skills,
     coalesce(p.event_types, '[]'::jsonb) AS event_types,
     coalesce(p.interest_areas, '[]'::jsonb) AS interest_areas,
-    -- Media (Primary image URL and all image URLs ordered by display_order)
-    (
-      SELECT m.url 
-      FROM event_media m 
-      WHERE m.event_id = e.id 
-      ORDER BY m.is_primary DESC, m.display_order ASC 
-      LIMIT 1
-    ) AS image_link,
-    coalesce((
-      SELECT jsonb_agg(m.url ORDER BY m.display_order ASC) 
-      FROM event_media m 
-      WHERE m.event_id = e.id
-    ), '[]'::jsonb) AS image_links,
+    -- Media (Primary image URL and all image URLs ordered by display_order via single LATERAL join)
+    media.image_link AS image_link,
+    coalesce(media.image_links, '[]'::jsonb) AS image_links,
     -- Contacts & Additional Details
     coalesce(c.contacts, '[]'::jsonb) AS contacts,
     coalesce(c.additional_details, '[]'::jsonb) AS additional_details
@@ -70,7 +60,108 @@ export const BASE_EVENT_SELECT = `
   LEFT JOIN event_registrations r ON e.id = r.event_id
   LEFT JOIN event_preferences p ON e.id = p.event_id
   LEFT JOIN event_contacts c ON e.id = c.event_id
+  LEFT JOIN LATERAL (
+    SELECT
+      (array_agg(m.url ORDER BY m.is_primary DESC, m.display_order ASC))[1] AS image_link,
+      jsonb_agg(m.url ORDER BY m.display_order ASC) AS image_links
+    FROM event_media m
+    WHERE m.event_id = e.id
+  ) media ON true
 `;
+
+export const DEFAULT_PAGE_LIMIT = 20;
+export const MAX_PAGE_LIMIT = 50;
+
+/**
+ * Parses and clamps pagination query parameters (`limit`, `cursor`, `page`).
+ *
+ * @param {Object} [options]
+ * @param {number|string} [options.limit]
+ * @param {string} [options.cursor]
+ * @param {number|string} [options.page]
+ * @returns {{ limit: number, cursor: { createdAt: string, id: string } | null, page: number | null, offset: number }}
+ */
+export function parsePaginationParams(options = {}) {
+  const parsedLimit = parseInt(options.limit, 10);
+  const limit = Number.isFinite(parsedLimit) && parsedLimit > 0
+    ? Math.min(parsedLimit, MAX_PAGE_LIMIT)
+    : DEFAULT_PAGE_LIMIT;
+
+  const decodedCursor = options.cursor ? decodeCursor(options.cursor) : null;
+  const parsedPage = parseInt(options.page, 10);
+  const page = !decodedCursor && Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : null;
+  const offset = page ? (page - 1) * limit : 0;
+
+  return {
+    limit,
+    cursor: decodedCursor,
+    page,
+    offset,
+  };
+}
+
+/**
+ * Encodes a stable keyset cursor from `(created_at, event_id)`.
+ */
+export function encodeCursor(row) {
+  if (!row) return null;
+  const createdAt = row.created_at || row.createdAt;
+  const id = row.event_id || row.id || row.eventId || row.user_id || row.userId;
+  if (!createdAt || !id) return null;
+  const iso = createdAt instanceof Date ? createdAt.toISOString() : String(createdAt);
+  return Buffer.from(JSON.stringify({ c: iso, i: String(id) }), 'utf8').toString('base64url');
+}
+
+/**
+ * Decodes a keyset cursor; returns null if malformed.
+ */
+export function decodeCursor(cursorStr) {
+  if (!cursorStr || typeof cursorStr !== 'string') return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(cursorStr, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed.c !== 'string' || typeof parsed.i !== 'string') {
+      return null;
+    }
+    const ts = Date.parse(parsed.c);
+    if (!Number.isFinite(ts) || !parsed.i.trim()) return null;
+    return { createdAt: new Date(ts).toISOString(), id: parsed.i };
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Builds pagination metadata from a `limit + 1` query result.
+ */
+export function buildPaginationResult(rows, limit, page = null) {
+  const safeRows = Array.isArray(rows) ? rows : [];
+  const hasMore = safeRows.length > limit;
+  const pageRows = hasMore ? safeRows.slice(0, limit) : safeRows;
+  const nextCursor = hasMore && pageRows.length > 0
+    ? encodeCursor(pageRows[pageRows.length - 1])
+    : null;
+
+  return {
+    pageRows,
+    pagination: {
+      limit,
+      count: pageRows.length,
+      hasMore,
+      nextCursor,
+      ...(page ? { page } : {}),
+    },
+  };
+}
+
+async function resolveViewUrl(rawUrl, requestUrlCache) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  if (requestUrlCache.has(rawUrl)) {
+    return requestUrlCache.get(rawUrl);
+  }
+  const promise = getPresignedViewUrl(rawUrl);
+  requestUrlCache.set(rawUrl, promise);
+  return promise;
+}
 
 /**
  * Formats a single PostgreSQL event record into a rich model containing both
@@ -78,9 +169,10 @@ export const BASE_EVENT_SELECT = `
  * fully accessible presigned S3 URLs for event posters.
  * 
  * @param {Object} row - Raw row from PostgreSQL BASE_EVENT_SELECT
+ * @param {Map<string, Promise<string>>} [requestUrlCache] - Per-request deduplication map
  * @returns {Promise<Object>} Fully hydrated event object
  */
-export async function formatEvent(row) {
+export async function formatEvent(row, requestUrlCache = new Map()) {
   if (!row) return null;
 
   const eventId = row.event_id || row.id || row.eventId;
@@ -116,10 +208,6 @@ export async function formatEvent(row) {
     additionalNote: rawReg.additionalNote || rawReg.additional_note || rawReg.note || '',
   };
 
-  if (registration.slabImageUrl) {
-    registration.slabImageUrl = await getPresignedViewUrl(registration.slabImageUrl);
-  }
-
   // Preferences object
   const prefs = row.preferences || row.raw_preferences || {};
   const eventTypes = row.event_types || prefs.eventTypes || prefs.eventType || [];
@@ -127,12 +215,19 @@ export async function formatEvent(row) {
   const skills = row.skills || prefs.skills || prefs.skill || [];
   const interestAreas = row.interest_areas || prefs.interestAreas || prefs.interests || prefs.interest || [];
 
-  // Media (Generate accessible presigned URLs for private/Lightsail S3 objects)
+  // Media & Slab URLs (deduplicated per request + backed by 6-hour bounded LRU cache)
   const rawLinks = Array.isArray(row.image_links) ? row.image_links : (row.imageLinks || []);
   const rawPrimary = row.image_link || row.imageLink || (rawLinks.length > 0 ? rawLinks[0] : '');
 
-  const imageLinks = await Promise.all(rawLinks.map((url) => getPresignedViewUrl(url)));
-  const imageLink = rawPrimary ? await getPresignedViewUrl(rawPrimary) : (imageLinks[0] || '');
+  const [resolvedSlabUrl, imageLinks] = await Promise.all([
+    registration.slabImageUrl ? resolveViewUrl(registration.slabImageUrl, requestUrlCache) : Promise.resolve(''),
+    Promise.all(rawLinks.map((url) => resolveViewUrl(url, requestUrlCache))),
+  ]);
+  registration.slabImageUrl = resolvedSlabUrl;
+
+  const imageLink = rawPrimary
+    ? await resolveViewUrl(rawPrimary, requestUrlCache)
+    : (imageLinks[0] || '');
 
   // Geography top-level fields for fast filtering
   const states = locationPreferences.selectedStates || [];
@@ -240,12 +335,19 @@ export async function formatEvent(row) {
  * @returns {Promise<Array<Object>>} Formatted events
  */
 export async function formatEvents(rows) {
-  if (!Array.isArray(rows)) return [];
-  return await Promise.all(rows.map(formatEvent));
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const requestUrlCache = new Map();
+  return await Promise.all(rows.map((row) => formatEvent(row, requestUrlCache)));
 }
 
 export default {
   BASE_EVENT_SELECT,
+  DEFAULT_PAGE_LIMIT,
+  MAX_PAGE_LIMIT,
+  parsePaginationParams,
+  encodeCursor,
+  decodeCursor,
+  buildPaginationResult,
   formatEvent,
   formatEvents,
 };

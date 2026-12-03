@@ -47,27 +47,20 @@ export async function getStarredEvents(userId) {
     throw err;
   }
 
-  const idsRes = await query(
-    `SELECT event_id FROM user_starred_events WHERE user_id = $1 ORDER BY created_at DESC;`,
-    [userId]
-  );
-  const starredIds = idsRes.rows.map((r) => r.event_id);
-
-  if (starredIds.length === 0) {
-    return { starredIds: [], events: [] };
-  }
-
   const eventsRes = await query(
     `${BASE_EVENT_SELECT}
      INNER JOIN user_starred_events use_star ON e.id = use_star.event_id
      WHERE use_star.user_id = $1
-     ORDER BY use_star.created_at DESC;`,
+     ORDER BY use_star.created_at DESC, e.id DESC;`,
     [userId]
   );
 
+  const events = await formatEvents(eventsRes.rows);
+  const starredIds = events.map((ev) => ev.id).filter(Boolean);
+
   return {
     starredIds,
-    events: await formatEvents(eventsRes.rows),
+    events,
   };
 }
 

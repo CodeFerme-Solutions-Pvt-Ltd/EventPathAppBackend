@@ -1,8 +1,8 @@
-import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { query } from '../config/db.js';
 import { formatPhoneNumber, sendOtp, verifyOtp } from './otpService.js';
 import { config } from '../config/envConfig.js';
+import { hashPassword } from './passwordService.js';
 
 /**
  * Initiates forgot password flow: checks user existence and triggers OTP.
@@ -36,7 +36,7 @@ export async function verifyForgotPasswordOtp(mobileNumber, otp) {
   const token = jwt.sign(
     { mobileNumber: result.formattedMobileNumber, action: 'reset-password' },
     config.jwtSecret,
-    { expiresIn: '15m' }
+    { expiresIn: '15m', algorithm: 'HS256' }
   );
 
   return {
@@ -63,7 +63,7 @@ export async function resetPassword(token, newPassword) {
 
   let decoded;
   try {
-    decoded = jwt.verify(token, config.jwtSecret);
+    decoded = jwt.verify(token, config.jwtSecret, { algorithms: ['HS256'] });
   } catch (err) {
     const error = new Error('Invalid or expired reset token.');
     error.status = 401;
@@ -77,7 +77,7 @@ export async function resetPassword(token, newPassword) {
   }
 
   const formattedMobileNumber = decoded.mobileNumber;
-  const passwordHash = crypto.createHash('sha256').update(newPassword).digest('hex');
+  const passwordHash = await hashPassword(newPassword);
 
   const updateRes = await query(
     `UPDATE users SET password_hash = $1, updated_at = CURRENT_TIMESTAMP WHERE mobile_number = $2 RETURNING id;`,

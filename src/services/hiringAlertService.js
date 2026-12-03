@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { query } from '../config/db.js';
+import { parsePaginationParams, buildPaginationResult } from './eventQueryHelper.js';
 
 /**
  * Formats a raw PostgreSQL hiring_alerts row with both camelCase and snake_case properties.
@@ -45,9 +46,44 @@ export function formatHiringAlert(row) {
 }
 
 /**
- * Fetches all hiring alerts ordered by created_at descending.
+ * Fetches hiring alerts ordered by created_at DESC, id DESC with DB-level cursor pagination
+ * and optional SQL search filtering.
+ *
+ * @param {Object} [options] - { limit, cursor, page, search }
+ * @returns {Promise<{ alerts: Array<Object>, pagination: Object }>}
  */
-export async function getAllHiringAlerts() {
+export async function getAllHiringAlerts(options = {}) {
+  const { limit, cursor, page, offset } = parsePaginationParams(options);
+  const search = typeof options.search === 'string' ? options.search.trim() : '';
+
+  const params = [];
+  const whereClauses = [];
+
+  if (search) {
+    params.push(`%${search.replace(/[\\%_]/g, '\\$&')}%`);
+    const searchIdx = params.length;
+    whereClauses.push(
+      `(company_name ILIKE $${searchIdx} OR position_name ILIKE $${searchIdx} OR location ILIKE $${searchIdx} OR description ILIKE $${searchIdx})`
+    );
+  }
+
+  if (cursor) {
+    params.push(cursor.createdAt, cursor.id);
+    whereClauses.push(
+      `(created_at, id) < ($${params.length - 1}::timestamptz, $${params.length}::varchar)`
+    );
+  }
+
+  params.push(limit + 1);
+  const limitParam = `$${params.length}`;
+
+  let offsetClause = '';
+  if (!cursor && offset > 0) {
+    params.push(offset);
+    offsetClause = ` OFFSET $${params.length}`;
+  }
+
+  const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
   const sql = `
     SELECT 
       id,
@@ -61,10 +97,17 @@ export async function getAllHiringAlerts() {
       created_at,
       updated_at
     FROM hiring_alerts
-    ORDER BY created_at DESC;
+    ${whereSql}
+    ORDER BY created_at DESC, id DESC
+    LIMIT ${limitParam}${offsetClause};
   `;
-  const res = await query(sql);
-  return res.rows.map(formatHiringAlert);
+
+  const res = await query(sql, params);
+  const { pageRows, pagination } = buildPaginationResult(res.rows, limit, page);
+  return {
+    alerts: pageRows.map(formatHiringAlert),
+    pagination,
+  };
 }
 
 /**

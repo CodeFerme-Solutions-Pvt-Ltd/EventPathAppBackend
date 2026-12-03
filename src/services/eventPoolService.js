@@ -1,6 +1,12 @@
 import { query } from '../config/db.js';
 import { getUserProfile } from './profileService.js';
-import { BASE_EVENT_SELECT, formatEvents } from './eventQueryHelper.js';
+import {
+  BASE_EVENT_SELECT,
+  formatEvents,
+  parsePaginationParams,
+  encodeCursor,
+  buildPaginationResult,
+} from './eventQueryHelper.js';
 
 /**
  * Normalizes a string for robust matching: trims whitespace and lowercases.
@@ -147,20 +153,71 @@ export function matchEventForPool(event, userCriteria) {
   return false;
 }
 
+function escapeLike(str) {
+  return String(str).replace(/[\\%_]/g, '\\$&');
+}
+
+/**
+ * Builds PostgreSQL WHERE conditions for Event Pool candidate selection.
+ * Uses SQL-level filtering to avoid loading unrelated events into Node.js memory.
+ */
+function buildPoolSqlFilter(userCriteria, params) {
+  const { userCategories, userWantsSports } = userCriteria;
+  const orClauses = [];
+
+  if (userWantsSports) {
+    orClauses.push(`(
+      LOWER(coalesce(p.categories::text, '') || ' ' || coalesce(p.event_types::text, '') || ' ' || coalesce(p.raw_preferences::text, '')) LIKE '%sport%'
+      OR LOWER(coalesce(e.event_name, '') || ' ' || coalesce(e.description, '') || ' ' || coalesce(e.organized_by, '')) ~* '(football|cricket|volleyball|basketball|chess|badminton|tennis|table tennis|kabaddi|kabbadi|kho-kho|hockey|karate|swimming|archery)'
+    )`);
+  }
+
+  if (userCategories.length > 0) {
+    // Open to All category
+    orClauses.push(`(
+      LOWER(coalesce(p.categories::text, '') || ' ' || coalesce(p.raw_preferences::text, '')) ~ '(open to all|open for all|opentoall|"all")'
+      OR LOWER(coalesce(e.event_name, '') || ' ' || coalesce(e.description, '') || ' ' || coalesce(e.organized_by, '')) ~ '(open to all|open for all)'
+    )`);
+
+    // Category match against p.categories, p.raw_preferences, or event text
+    params.push(userCategories);
+    const catsIdx = params.length;
+    const likePatterns = userCategories.map((c) => `%${escapeLike(c)}%`);
+    params.push(likePatterns);
+    const likesIdx = params.length;
+
+    orClauses.push(`(
+      EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements_text(coalesce(p.categories, '[]'::jsonb)) AS ec
+        CROSS JOIN unnest($${catsIdx}::text[]) AS uc
+        WHERE LOWER(TRIM(ec)) LIKE '%' || uc || '%' OR uc LIKE '%' || LOWER(TRIM(ec)) || '%'
+      )
+      OR LOWER(coalesce(p.raw_preferences::text, '')) LIKE ANY($${likesIdx}::text[])
+      OR LOWER(coalesce(e.event_name, '') || ' ' || coalesce(e.description, '') || ' ' || coalesce(e.organized_by, '')) LIKE ANY($${likesIdx}::text[])
+    )`);
+  }
+
+  return `(${orClauses.join(' OR ')})`;
+}
+
 /**
  * Service function for Event Pool:
  * Fetches approved events across ALL locations matching user's selected categories,
- * showing all technical, non-technical, and sports events.
+ * showing all technical, non-technical, and sports events with DB-level filtering and pagination.
  * 
  * @param {string} userId - User's ID
- * @returns {Promise<Array<Object>>} Formatted events for Event Pool
+ * @param {Object} [paginationOptions] - { limit, cursor, page }
+ * @returns {Promise<{ events: Array<Object>, pagination: Object }>} Paginated Event Pool response
  */
-export async function getEventPoolEvents(userId) {
+export async function getEventPoolEvents(userId, paginationOptions = {}) {
   if (!userId) {
     const error = new Error('User ID is required for Event Pool.');
     error.status = 400;
     throw error;
   }
+
+  const { limit, cursor, page, offset } = parsePaginationParams(paginationOptions);
 
   // 1. Fetch user profile and preferences
   const user = await getUserProfile(userId);
@@ -178,7 +235,16 @@ export async function getEventPoolEvents(userId) {
     userEventTypes.some(t => t.includes('sports') || t === 'sport');
 
   if (userCategories.length === 0 && !userWantsSports) {
-    return [];
+    return {
+      events: [],
+      pagination: {
+        limit,
+        count: 0,
+        hasMore: false,
+        nextCursor: null,
+        ...(page ? { page } : {}),
+      },
+    };
   }
 
   const userCriteria = {
@@ -186,16 +252,67 @@ export async function getEventPoolEvents(userId) {
     userWantsSports,
   };
 
-  // 2. Fetch all approved events from PostgreSQL (all locations)
-  const res = await query(
-    `${BASE_EVENT_SELECT} WHERE e.status IN ('approved', 'accepted') ORDER BY e.created_at DESC;`
-  );
+  // 2. Fetch paginated, SQL-filtered events from PostgreSQL
+  const matchedRows = [];
+  let currentCursor = cursor;
+  let sqlOffset = !cursor && offset > 0 ? offset : 0;
+  let exhaustedDb = false;
+  const maxBatches = 3;
 
-  // 3. Filter events matching Event Pool criteria
-  const matchedEvents = res.rows.filter((event) => matchEventForPool(event, userCriteria));
+  for (let batch = 0; batch < maxBatches && matchedRows.length < limit + 1 && !exhaustedDb; batch++) {
+    const params = [];
+    const whereClauses = [`e.status IN ('approved', 'accepted')`];
+    whereClauses.push(buildPoolSqlFilter(userCriteria, params));
 
-  // 4. Hydrate presigned S3 URLs and return canonical event objects
-  return await formatEvents(matchedEvents);
+    if (currentCursor) {
+      params.push(currentCursor.createdAt, currentCursor.id);
+      whereClauses.push(`(e.created_at, e.id) < ($${params.length - 1}::timestamptz, $${params.length}::varchar)`);
+    }
+
+    const batchSize = limit + 1;
+    params.push(batchSize);
+    const limitParam = `$${params.length}`;
+
+    let offsetClause = '';
+    if (!currentCursor && sqlOffset > 0) {
+      params.push(sqlOffset);
+      offsetClause = ` OFFSET $${params.length}`;
+    }
+
+    const sql = `
+      ${BASE_EVENT_SELECT}
+      WHERE ${whereClauses.join(' AND ')}
+      ORDER BY e.created_at DESC, e.id DESC
+      LIMIT ${limitParam}${offsetClause};
+    `;
+
+    const res = await query(sql, params);
+    const rows = res.rows || [];
+
+    for (const row of rows) {
+      if (matchEventForPool(row, userCriteria)) {
+        matchedRows.push(row);
+        if (matchedRows.length >= limit + 1) break;
+      }
+    }
+
+    if (rows.length < batchSize) {
+      exhaustedDb = true;
+    } else {
+      const lastRow = rows[rows.length - 1];
+      currentCursor = {
+        createdAt: lastRow.created_at instanceof Date ? lastRow.created_at.toISOString() : String(lastRow.created_at),
+        id: String(lastRow.event_id || lastRow.id),
+      };
+      sqlOffset = 0;
+    }
+  }
+
+  const { pageRows, pagination } = buildPaginationResult(matchedRows, limit, page);
+
+  // 3. Hydrate presigned S3 URLs and return canonical event objects
+  const events = await formatEvents(pageRows);
+  return { events, pagination };
 }
 
 export default {

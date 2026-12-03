@@ -1,0 +1,134 @@
+{
+  "mode": "local-in-process-mocked-db",
+  "baseUrl": "http://127.0.0.1:5000",
+  "scenario": "mixed",
+  "timestamp": "2026-12-03T07:18:44.909Z",
+  "results": [
+    {
+      "concurrency": 1,
+      "durationSec": 2.01,
+      "thinkTimeMs": 10,
+      "totalRequests": 110,
+      "totalRps": 54.6,
+      "successfulRps": 54.6,
+      "statusCounts": {
+        "success2xx": 110,
+        "redirect3xx": 0,
+        "errors4xx": 0,
+        "rateLimited429": 0,
+        "errors5xx": 0,
+        "timeouts": 0,
+        "networkErrors": 0
+      },
+      "successLatencyMs": {
+        "avg": 2.53,
+        "p50": 2.16,
+        "p90": 3.86,
+        "p95": 4.98,
+        "p99": 7.27
+      },
+      "allLatencyMs": {
+        "avg": 2.53,
+        "p50": 2.16,
+        "p90": 3.86,
+        "p95": 4.98,
+        "p99": 7.27
+      },
+      "runnerEventLoopLagMs": {
+        "mean": 18.29,
+        "p99": 28.72,
+        "max": 34.7
+      },
+      "runnerProcessMemoryMb": {
+        "rss": 84.01,
+        "heapUsed": 23.4,
+        "heapTotal": 51.48,
+        "external": 7.41
+      }
+    },
+    {
+      "concurrency": 5,
+      "durationSec": 2,
+      "thinkTimeMs": 10,
+      "totalRequests": 556,
+      "totalRps": 277.89,
+      "successfulRps": 277.89,
+      "statusCounts": {
+        "success2xx": 556,
+        "redirect3xx": 0,
+        "errors4xx": 0,
+        "rateLimited429": 0,
+        "errors5xx": 0,
+        "timeouts": 0,
+        "networkErrors": 0
+      },
+      "successLatencyMs": {
+        "avg": 1.61,
+        "p50": 1.51,
+        "p90": 3.16,
+        "p95": 3.76,
+        "p99": 5.06
+      },
+      "allLatencyMs": {
+        "avg": 1.61,
+        "p50": 1.51,
+        "p90": 3.16,
+        "p95": 3.76,
+        "p99": 5.06
+      },
+      "runnerEventLoopLagMs": {
+        "mean": 18.33,
+        "p99": 32.11,
+        "max": 33.98
+      },
+      "runnerProcessMemoryMb": {
+        "rss": 143.37,
+        "heapUsed": 40,
+        "heapTotal": 88.73,
+        "external": 16.45
+      }
+    },
+    {
+      "concurrency": 10,
+      "durationSec": 2.01,
+      "thinkTimeMs": 10,
+      "totalRequests": 894,
+      "totalRps": 444.07,
+      "successfulRps": 444.07,
+      "statusCounts": {
+        "success2xx": 894,
+        "redirect3xx": 0,
+        "errors4xx": 0,
+        "rateLimited429": 0,
+        "errors5xx": 0,
+        "timeouts": 0,
+        "networkErrors": 0
+      },
+      "successLatencyMs": {
+        "avg": 1.81,
+        "p50": 1.41,
+        "p90": 3.11,
+        "p95": 3.53,
+        "p99": 8.45
+      },
+      "allLatencyMs": {
+        "avg": 1.81,
+        "p50": 1.41,
+        "p90": 3.11,
+        "p95": 3.53,
+        "p99": 8.45
+      },
+      "runnerEventLoopLagMs": {
+        "mean": 19.16,
+        "p99": 46.79,
+        "max": 49.51
+      },
+      "runnerProcessMemoryMb": {
+        "rss": 219.78,
+        "heapUsed": 72.43,
+        "heapTotal": 158.98,
+        "external": 32.35
+      }
+    }
+  ]
+}

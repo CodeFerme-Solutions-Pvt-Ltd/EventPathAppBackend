@@ -16,9 +16,11 @@ export async function registerUser(req, res) {
     });
   } catch (error) {
     console.error('Error in registerUser controller:', error.message);
-    const status = error.message.includes('already taken') || error.message.includes('already registered')
-      ? 409
-      : 500;
+    const status = error.status || (
+      error.message.includes('already taken') || error.message.includes('already registered')
+        ? 409
+        : 500
+    );
     return res.status(status).json({ error: error.message });
   }
 }
