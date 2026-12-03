@@ -69,12 +69,15 @@ app.use('/api/auth/send-otp', otpRateLimiter);
 app.use('/api/auth/verify-otp', otpRateLimiter);
 app.use('/api/auth/forgot-password', otpRateLimiter);
 app.use('/api/auth/verify-forgot-password-otp', otpRateLimiter);
+app.use('/api/auth/password-actions/forgot-password', otpRateLimiter);
+app.use('/api/auth/password-actions/verify-otp', otpRateLimiter);
 
 app.use('/api/registration', authRateLimiter);
 app.use('/api/auth/login', authRateLimiter);
 app.use('/api/auth/register', authRateLimiter);
 app.use('/api/auth/register-ambassador', authRateLimiter);
 app.use('/api/auth/reset-password', authRateLimiter);
+app.use('/api/auth/password-actions/reset-password', authRateLimiter);
 
 app.use('/api/events/add-event', writeRateLimiter);
 app.use('/api/tickets/create', writeRateLimiter);
