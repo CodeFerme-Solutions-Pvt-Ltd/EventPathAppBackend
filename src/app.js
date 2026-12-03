@@ -78,6 +78,7 @@ app.use('/api/auth/reset-password', authRateLimiter);
 
 app.use('/api/events/add-event', writeRateLimiter);
 app.use('/api/tickets/create', writeRateLimiter);
+app.use('/api/tickets/submit', writeRateLimiter);
 app.use('/api/ambassadors/request', writeRateLimiter);
 
 app.use('/api', apiRateLimiter);
